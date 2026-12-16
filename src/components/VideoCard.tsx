@@ -3,7 +3,13 @@
 import { Heart, Link, PlayCircleIcon, Trash2 } from 'lucide-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import {
   deleteFavorite,
@@ -14,7 +20,7 @@ import {
   subscribeToDataUpdates,
 } from '@/lib/db.client';
 import { SearchResult } from '@/lib/types';
-import { processImageUrl } from '@/lib/utils';
+import { getImageUrlCandidates } from '@/lib/utils';
 
 import { ImagePlaceholder } from '@/components/ImagePlaceholder';
 
@@ -59,7 +65,6 @@ export default function VideoCard({
 }: VideoCardProps) {
   const router = useRouter();
   const [favorited, setFavorited] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
 
   const isAggregate = from === 'search' && !!items?.length;
 
@@ -109,6 +114,33 @@ export default function VideoCard({
       ? 'movie'
       : 'tv'
     : type;
+
+  // 海报加载：按候选地址依次兜底（直连 / 服务器代理 / 其他豆瓣图床域名）
+  const posterCandidates = useMemo(
+    () => getImageUrlCandidates(actualPoster),
+    [actualPoster]
+  );
+  const [posterSrc, setPosterSrc] = useState('');
+  const [isImageLoaded, setIsImageLoaded] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const posterIndexRef = useRef(0);
+
+  useEffect(() => {
+    posterIndexRef.current = 0;
+    setIsImageLoaded(false);
+    setPosterFailed(false);
+    setPosterSrc(posterCandidates[0] || '');
+  }, [posterCandidates]);
+
+  const handlePosterError = useCallback(() => {
+    const nextIndex = posterIndexRef.current + 1;
+    if (nextIndex < posterCandidates.length) {
+      posterIndexRef.current = nextIndex;
+      setPosterSrc(posterCandidates[nextIndex]);
+      return;
+    }
+    setPosterFailed(true);
+  }, [posterCandidates]);
 
   // 获取收藏状态
   useEffect(() => {
@@ -273,27 +305,20 @@ export default function VideoCard({
       {/* 海报容器 */}
       <div className='relative aspect-[2/3] overflow-hidden rounded-lg'>
         {/* 骨架屏 */}
-        {!isLoading && <ImagePlaceholder aspectRatio='aspect-[2/3]' />}
+        {!isImageLoaded && <ImagePlaceholder aspectRatio='aspect-[2/3]' />}
         {/* 图片 */}
-        <Image
-          src={processImageUrl(actualPoster)}
-          alt={actualTitle}
-          fill
-          className='object-cover'
-          referrerPolicy='no-referrer'
-          loading='lazy'
-          onLoadingComplete={() => setIsLoading(true)}
-          onError={(e) => {
-            // 图片加载失败时的重试机制
-            const img = e.target as HTMLImageElement;
-            if (!img.dataset.retried) {
-              img.dataset.retried = 'true';
-              setTimeout(() => {
-                img.src = processImageUrl(actualPoster);
-              }, 2000);
-            }
-          }}
-        />
+        {posterSrc && !posterFailed && (
+          <Image
+            src={posterSrc}
+            alt={actualTitle}
+            fill
+            className='object-cover'
+            referrerPolicy='no-referrer'
+            loading='lazy'
+            onLoad={() => setIsImageLoaded(true)}
+            onError={handlePosterError}
+          />
+        )}
 
         {/* 悬浮遮罩 */}
         <div className='absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-0 transition-opacity duration-300 ease-in-out group-hover:opacity-100' />

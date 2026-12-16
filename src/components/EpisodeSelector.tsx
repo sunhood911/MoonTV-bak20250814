@@ -10,7 +10,11 @@ import React, {
 } from 'react';
 
 import { SearchResult } from '@/lib/types';
-import { getVideoResolutionFromM3u8, processImageUrl } from '@/lib/utils';
+import {
+  getImageUrlCandidates,
+  getVideoResolutionFromM3u8,
+  processImageUrl,
+} from '@/lib/utils';
 
 // 定义视频信息类型
 interface VideoInfo {
@@ -18,6 +22,7 @@ interface VideoInfo {
   loadSpeed: string;
   pingTime: number;
   hasError?: boolean; // 添加错误状态标识
+  testing?: boolean; // 手动测速进行中
 }
 
 interface EpisodeSelectorProps {
@@ -107,6 +112,49 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     return currentPage;
   }, [currentPage, descending, pageCount]);
 
+  // 手动测速进行状态
+  const [isRetestingAll, setIsRetestingAll] = useState(false);
+  // 测速轮次：重新测速后，旧的测速结果不再写入，避免覆盖新结果
+  const testRunIdRef = useRef(0);
+
+  // 实际测试单个源并写入结果
+  const testSourceInfo = useCallback(async (source: SearchResult, runId: number) => {
+    const sourceKey = `${source.source}-${source.id}`;
+
+    if (!source.episodes || source.episodes.length === 0) {
+      if (runId === testRunIdRef.current) {
+        setVideoInfoMap((prev) =>
+          new Map(prev).set(sourceKey, {
+            quality: '错误',
+            loadSpeed: '未知',
+            pingTime: 0,
+            hasError: true,
+          })
+        );
+      }
+      return;
+    }
+
+    const episodeUrl =
+      source.episodes.length > 1 ? source.episodes[1] : source.episodes[0];
+
+    try {
+      const info = await getVideoResolutionFromM3u8(episodeUrl);
+      if (runId !== testRunIdRef.current) return;
+      setVideoInfoMap((prev) => new Map(prev).set(sourceKey, info));
+    } catch (error) {
+      if (runId !== testRunIdRef.current) return;
+      setVideoInfoMap((prev) =>
+        new Map(prev).set(sourceKey, {
+          quality: '错误',
+          loadSpeed: '未知',
+          pingTime: 0,
+          hasError: true,
+        })
+      );
+    }
+  }, []);
+
   // 获取视频信息的函数 - 移除 attemptedSources 依赖避免不必要的重新创建
   const getVideoInfo = useCallback(async (source: SearchResult) => {
     const sourceKey = `${source.source}-${source.id}`;
@@ -120,27 +168,56 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
     if (!source.episodes || source.episodes.length === 0) {
       return;
     }
-    const episodeUrl =
-      source.episodes.length > 1 ? source.episodes[1] : source.episodes[0];
 
     // 标记为已尝试
+    attemptedSourcesRef.current.add(sourceKey);
     setAttemptedSources((prev) => new Set(prev).add(sourceKey));
 
-    try {
-      const info = await getVideoResolutionFromM3u8(episodeUrl);
-      setVideoInfoMap((prev) => new Map(prev).set(sourceKey, info));
-    } catch (error) {
-      // 失败时保存错误状态
-      setVideoInfoMap((prev) =>
-        new Map(prev).set(sourceKey, {
-          quality: '错误',
-          loadSpeed: '未知',
+    await testSourceInfo(source, testRunIdRef.current);
+  }, [testSourceInfo]);
+
+  // 点击“测速”按钮：重新测试全部资源的连通性与速度
+  const retestAllSources = useCallback(async () => {
+    if (isRetestingAll || availableSources.length === 0) return;
+
+    setActiveTab('sources');
+    const runId = ++testRunIdRef.current;
+
+    // 全部源标记为已尝试，避免自动测速 effect 重复触发
+    const allKeys = new Set(
+      availableSources.map((source) => `${source.source}-${source.id}`)
+    );
+    attemptedSourcesRef.current = allKeys;
+    setAttemptedSources(allKeys);
+
+    setVideoInfoMap((prev) => {
+      const next = new Map(prev);
+      availableSources.forEach((source) => {
+        next.set(`${source.source}-${source.id}`, {
+          quality: '测速中...',
+          loadSpeed: '测速中...',
           pingTime: 0,
-          hasError: true,
-        })
-      );
+          testing: true,
+        });
+      });
+      return next;
+    });
+
+    setIsRetestingAll(true);
+    try {
+      // 分两批并发测速，避免同时发起过多请求
+      const batchSize = Math.max(1, Math.ceil(availableSources.length / 2));
+      for (let start = 0; start < availableSources.length; start += batchSize) {
+        const batch = availableSources.slice(start, start + batchSize);
+        await Promise.all(batch.map((source) => testSourceInfo(source, runId)));
+        if (runId !== testRunIdRef.current) break;
+      }
+    } finally {
+      if (runId === testRunIdRef.current) {
+        setIsRetestingAll(false);
+      }
     }
-  }, []);
+  }, [availableSources, isRetestingAll, testSourceInfo]);
 
   // 当有预计算结果时，先合并到videoInfoMap中
   useEffect(() => {
@@ -334,6 +411,21 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
         >
           换源
         </div>
+        {activeTab === 'sources' && availableSources.length > 0 && (
+          <button
+            type='button'
+            onClick={retestAllSources}
+            disabled={isRetestingAll}
+            title='重新测试所有播放源的连通性与速度'
+            className={`flex-shrink-0 self-center ml-2 mr-5 px-3 py-1.5 rounded-md text-xs font-medium border transition-colors ${
+              isRetestingAll
+                ? 'border-gray-300 text-gray-400 dark:border-gray-600 dark:text-gray-500 cursor-not-allowed'
+                : 'border-green-500/60 text-green-600 hover:bg-green-500 hover:text-white dark:text-green-400 dark:border-green-400/60 dark:hover:bg-green-600 dark:hover:text-white'
+            }`.trim()}
+          >
+            {isRetestingAll ? '测速中...' : '测速'}
+          </button>
+        )}
       </div>
 
       {/* 选集 Tab 内容 */}
@@ -511,7 +603,20 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                               className='w-full h-full object-cover'
                               onError={(e) => {
                                 const target = e.target as HTMLImageElement;
-                                target.style.display = 'none';
+                                const candidates =
+                                  getImageUrlCandidates(source.poster);
+                                const index = Number(
+                                  target.dataset.fallbackIndex || 0
+                                );
+                                const next = candidates[index + 1];
+                                if (next) {
+                                  target.dataset.fallbackIndex = String(
+                                    index + 1
+                                  );
+                                  target.src = next;
+                                } else {
+                                  target.style.display = 'none';
+                                }
                               }}
                             />
                           )}
@@ -536,6 +641,14 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                             {(() => {
                               const sourceKey = `${source.source}-${source.id}`;
                               const videoInfo = videoInfoMap.get(sourceKey);
+
+                              if (videoInfo?.testing) {
+                                return (
+                                  <div className='bg-gray-500/10 dark:bg-gray-400/20 text-gray-500 dark:text-gray-400 px-1.5 py-0 rounded text-xs flex-shrink-0 min-w-[50px] text-center'>
+                                    测速中
+                                  </div>
+                                );
+                              }
 
                               if (videoInfo && videoInfo.quality !== '未知') {
                                 if (videoInfo.hasError) {
@@ -590,6 +703,13 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                               const sourceKey = `${source.source}-${source.id}`;
                               const videoInfo = videoInfoMap.get(sourceKey);
                               if (videoInfo) {
+                                if (videoInfo.testing) {
+                                  return (
+                                    <div className='text-xs text-gray-500 dark:text-gray-400'>
+                                      测速中...
+                                    </div>
+                                  );
+                                }
                                 if (!videoInfo.hasError) {
                                   return (
                                     <div className='flex items-end gap-3 text-xs'>

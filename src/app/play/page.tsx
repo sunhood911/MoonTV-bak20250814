@@ -22,7 +22,11 @@ import {
   subscribeToDataUpdates,
 } from '@/lib/db.client';
 import { SearchResult } from '@/lib/types';
-import { getVideoResolutionFromM3u8, processImageUrl } from '@/lib/utils';
+import {
+  getImageUrlCandidates,
+  getVideoResolutionFromM3u8,
+  processImageUrl,
+} from '@/lib/utils';
 
 import EpisodeSelector from '@/components/EpisodeSelector';
 import PageLayout from '@/components/PageLayout';
@@ -2032,6 +2036,20 @@ function PlayPageClient() {
                       src={processImageUrl(videoCover)}
                       alt={videoTitle}
                       className='w-full h-full object-cover'
+                      onError={(e) => {
+                        const target = e.target as HTMLImageElement;
+                        const candidates = getImageUrlCandidates(videoCover);
+                        const index = Number(
+                          target.dataset.fallbackIndex || 0
+                        );
+                        const next = candidates[index + 1];
+                        if (next) {
+                          target.dataset.fallbackIndex = String(index + 1);
+                          target.src = next;
+                        } else {
+                          target.style.display = 'none';
+                        }
+                      }}
                     />
 
                     {/* 豆瓣链接按钮 */}
