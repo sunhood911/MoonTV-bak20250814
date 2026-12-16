@@ -10,7 +10,11 @@ import React, {
 } from 'react';
 
 import { SearchResult } from '@/lib/types';
-import { getVideoResolutionFromM3u8, processImageUrl } from '@/lib/utils';
+import {
+  getImageUrlCandidates,
+  getVideoResolutionFromM3u8,
+  processImageUrl,
+} from '@/lib/utils';
 
 // 定义视频信息类型
 interface VideoInfo {
@@ -511,7 +515,20 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
                               className='w-full h-full object-cover'
                               onError={(e) => {
                                 const target = e.target as HTMLImageElement;
-                                target.style.display = 'none';
+                                const candidates =
+                                  getImageUrlCandidates(source.poster);
+                                const index = Number(
+                                  target.dataset.fallbackIndex || 0
+                                );
+                                const next = candidates[index + 1];
+                                if (next) {
+                                  target.dataset.fallbackIndex = String(
+                                    index + 1
+                                  );
+                                  target.src = next;
+                                } else {
+                                  target.style.display = 'none';
+                                }
                               }}
                             />
                           )}

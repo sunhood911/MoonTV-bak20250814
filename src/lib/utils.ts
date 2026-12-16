@@ -2,28 +2,138 @@
 import he from 'he';
 import Hls from 'hls.js';
 
+export type DoubanImageProxyType =
+  | 'direct'
+  | 'server'
+  | 'img3'
+  | 'cmliussss-cdn-tencent'
+  | 'cmliussss-cdn-ali'
+  | 'custom';
+
+// 豆瓣图片加载失败时的兜底顺序（按配置的主代理优先，其余依次尝试）
+const DOUBAN_IMAGE_FALLBACK_TYPES: DoubanImageProxyType[] = [
+  'direct',
+  'server',
+  'img3',
+  'cmliussss-cdn-tencent',
+  'cmliussss-cdn-ali',
+];
+
+function isDoubanImageUrl(url: string): boolean {
+  try {
+    const { hostname } = new URL(url, 'https://www.douban.com');
+    const host = hostname.toLowerCase();
+    return host === 'doubanio.com' || host.endsWith('.doubanio.com');
+  } catch {
+    return url.includes('doubanio.com');
+  }
+}
+
+function normalizeDoubanImageUrl(originalUrl: string): string {
+  let url = originalUrl.trim();
+  if (url.startsWith('//')) {
+    url = `https:${url}`;
+  }
+  // 豆瓣图床支持 HTTPS，避免被浏览器按混合内容拦截
+  if (isDoubanImageUrl(url) && url.startsWith('http://')) {
+    url = url.replace(/^http:\/\//i, 'https://');
+  }
+  return url;
+}
+
 function getDoubanImageProxyConfig(): {
-  proxyType:
-    | 'direct'
-    | 'server'
-    | 'img3'
-    | 'cmliussss-cdn-tencent'
-    | 'cmliussss-cdn-ali'
-    | 'custom';
+  proxyType: DoubanImageProxyType;
   proxyUrl: string;
 } {
-  const doubanImageProxyType =
-    localStorage.getItem('doubanImageProxyType') ||
-    (window as any).RUNTIME_CONFIG?.DOUBAN_IMAGE_PROXY_TYPE ||
-    'direct';
-  const doubanImageProxy =
-    localStorage.getItem('doubanImageProxyUrl') ||
-    (window as any).RUNTIME_CONFIG?.DOUBAN_IMAGE_PROXY ||
-    '';
-  return {
-    proxyType: doubanImageProxyType,
-    proxyUrl: doubanImageProxy,
-  };
+  // 服务端渲染阶段没有 localStorage，直接返回直连
+  if (typeof window === 'undefined') {
+    return { proxyType: 'direct', proxyUrl: '' };
+  }
+
+  try {
+    const doubanImageProxyType =
+      (localStorage.getItem('doubanImageProxyType') ||
+        (window as any).RUNTIME_CONFIG?.DOUBAN_IMAGE_PROXY_TYPE ||
+        'direct') as DoubanImageProxyType;
+    const doubanImageProxy =
+      localStorage.getItem('doubanImageProxyUrl') ||
+      (window as any).RUNTIME_CONFIG?.DOUBAN_IMAGE_PROXY ||
+      '';
+    return {
+      proxyType: doubanImageProxyType,
+      proxyUrl: doubanImageProxy,
+    };
+  } catch {
+    return { proxyType: 'direct', proxyUrl: '' };
+  }
+}
+
+function buildDoubanImageUrl(
+  originalUrl: string,
+  proxyType: DoubanImageProxyType,
+  proxyUrl = ''
+): string {
+  const url = normalizeDoubanImageUrl(originalUrl);
+  switch (proxyType) {
+    case 'server':
+      return `/api/image-proxy?url=${encodeURIComponent(url)}`;
+    case 'img3':
+      return url.replace(/img\d+\.doubanio\.com/gi, 'img3.doubanio.com');
+    case 'cmliussss-cdn-tencent':
+      return url.replace(
+        /img\d+\.doubanio\.com/gi,
+        'img.doubanio.cmliussss.net'
+      );
+    case 'cmliussss-cdn-ali':
+      return url.replace(
+        /img\d+\.doubanio\.com/gi,
+        'img.doubanio.cmliussss.com'
+      );
+    case 'custom': {
+      const base = proxyUrl.trim();
+      // 自定义代理未填写地址时降级为服务器代理，避免拼出无效的相对地址
+      if (!base) {
+        return buildDoubanImageUrl(url, 'server');
+      }
+      return `${base}${encodeURIComponent(url)}`;
+    }
+    case 'direct':
+    default:
+      return url;
+  }
+}
+
+/**
+ * 获取图片可用的候选地址列表（按优先级排序、已去重）。
+ * 组件加载失败时依次切换，直到成功或全部失败。
+ */
+export function getImageUrlCandidates(originalUrl: string): string[] {
+  if (!originalUrl) return [];
+  const url = originalUrl.trim();
+  if (!url) return [];
+
+  if (isDoubanImageUrl(url)) {
+    const { proxyType, proxyUrl } = getDoubanImageProxyConfig();
+    const orderedTypes: DoubanImageProxyType[] = [
+      proxyType,
+      ...DOUBAN_IMAGE_FALLBACK_TYPES,
+    ];
+    const candidates = orderedTypes.map((type) =>
+      buildDoubanImageUrl(url, type, type === proxyType ? proxyUrl : '')
+    );
+    return Array.from(new Set(candidates.filter(Boolean)));
+  }
+
+  // 非豆瓣图片：若页面为 HTTPS 而图片为 HTTP，补充 HTTPS 作为备选
+  const candidates = [url];
+  if (
+    typeof window !== 'undefined' &&
+    window.location.protocol === 'https:' &&
+    url.startsWith('http://')
+  ) {
+    candidates.push(url.replace(/^http:\/\//i, 'https://'));
+  }
+  return Array.from(new Set(candidates));
 }
 
 /**
@@ -31,34 +141,7 @@ function getDoubanImageProxyConfig(): {
  */
 export function processImageUrl(originalUrl: string): string {
   if (!originalUrl) return originalUrl;
-
-  // 仅处理豆瓣图片代理
-  if (!originalUrl.includes('doubanio.com')) {
-    return originalUrl;
-  }
-
-  const { proxyType, proxyUrl } = getDoubanImageProxyConfig();
-  switch (proxyType) {
-    case 'server':
-      return `/api/image-proxy?url=${encodeURIComponent(originalUrl)}`;
-    case 'img3':
-      return originalUrl.replace(/img\d+\.doubanio\.com/g, 'img3.doubanio.com');
-    case 'cmliussss-cdn-tencent':
-      return originalUrl.replace(
-        /img\d+\.doubanio\.com/g,
-        'img.doubanio.cmliussss.net'
-      );
-    case 'cmliussss-cdn-ali':
-      return originalUrl.replace(
-        /img\d+\.doubanio\.com/g,
-        'img.doubanio.cmliussss.com'
-      );
-    case 'custom':
-      return `${proxyUrl}${encodeURIComponent(originalUrl)}`;
-    case 'direct':
-    default:
-      return originalUrl;
-  }
+  return getImageUrlCandidates(originalUrl)[0] || originalUrl;
 }
 
 /**
