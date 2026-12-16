@@ -411,7 +411,7 @@ const EpisodeSelector: React.FC<EpisodeSelectorProps> = ({
         >
           换源
         </div>
-        {availableSources.length > 0 && (
+        {activeTab === 'sources' && availableSources.length > 0 && (
           <button
             type='button'
             onClick={retestAllSources}
