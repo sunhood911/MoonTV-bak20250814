@@ -2,7 +2,18 @@
 
 'use client';
 
-import { Cat, Clover, Film, Home, Search, Star, Tv } from 'lucide-react';
+import {
+  Cat,
+  Clapperboard,
+  Clover,
+  Film,
+  Heart,
+  Home,
+  Search,
+  Sparkles,
+  Star,
+  Tv,
+} from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -43,6 +54,21 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
       label: '综艺',
       href: '/douban?type=show',
     },
+    {
+      icon: Heart,
+      label: '收藏夹',
+      href: '/favorites',
+    },
+    {
+      icon: Clapperboard,
+      label: '短剧',
+      href: '/category?type=short',
+    },
+    {
+      icon: Sparkles,
+      label: 'AI剧',
+      href: '/category?type=ai',
+    },
   ]);
 
   useEffect(() => {
@@ -68,7 +94,9 @@ const MobileBottomNav = ({ activePath }: MobileBottomNavProps) => {
 
     return (
       decodedActive === decodedItemHref ||
-      (decodedActive.startsWith('/douban') &&
+      (Boolean(typeMatch) &&
+        (decodedActive.startsWith('/douban') ||
+          decodedActive.startsWith('/category')) &&
         decodedActive.includes(`type=${typeMatch}`))
     );
   };

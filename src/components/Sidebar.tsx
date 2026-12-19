@@ -2,7 +2,19 @@
 
 'use client';
 
-import { Cat, Clover, Film, Home, Menu, Search, Star, Tv } from 'lucide-react';
+import {
+  Cat,
+  Clapperboard,
+  Clover,
+  Film,
+  Heart,
+  Home,
+  Menu,
+  Search,
+  Sparkles,
+  Star,
+  Tv,
+} from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -145,6 +157,21 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
       label: '综艺',
       href: '/douban?type=show',
     },
+    {
+      icon: Heart,
+      label: '收藏夹',
+      href: '/favorites',
+    },
+    {
+      icon: Clapperboard,
+      label: '短剧',
+      href: '/category?type=short',
+    },
+    {
+      icon: Sparkles,
+      label: 'AI剧',
+      href: '/category?type=ai',
+    },
   ]);
 
   useEffect(() => {
@@ -252,7 +279,9 @@ const Sidebar = ({ onToggle, activePath = '/' }: SidebarProps) => {
 
                   const isActive =
                     decodedActive === decodedItemHref ||
-                    (decodedActive.startsWith('/douban') &&
+                    (Boolean(typeMatch) &&
+                      (decodedActive.startsWith('/douban') ||
+                        decodedActive.startsWith('/category')) &&
                       decodedActive.includes(`type=${typeMatch}`));
                   const Icon = item.icon;
                   return (
