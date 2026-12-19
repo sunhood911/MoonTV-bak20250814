@@ -1,5 +1,15 @@
 /* eslint-disable @typescript-eslint/no-explicit-any,no-console,no-case-declarations */
 
+import {
+  type DoubanContentType,
+  type DoubanQuickFilters,
+  getDoubanRecommendBase,
+  isAllFilterValue,
+  isYearRange,
+  normalizeDoubanRegion,
+  parseDoubanYear,
+  YEAR_RANGE_CONFIG,
+} from './doubanFilters';
 import { DoubanItem, DoubanResult } from './types';
 
 interface DoubanCategoriesParams {
@@ -476,4 +486,174 @@ async function fetchDoubanRecommends(
   } catch (error) {
     throw new Error(`获取豆瓣推荐数据失败: ${(error as Error).message}`);
   }
+}
+
+export interface DoubanBrowsePageResult {
+  list: DoubanItem[];
+  hasMore: boolean;
+}
+
+export interface DoubanRangeScanState {
+  key: string;
+  streamIndex: number;
+  streamStart: number;
+  streamFetched: number;
+  buffer: DoubanItem[];
+  done: boolean;
+}
+
+export const createDoubanRangeScanState = (
+  key: string
+): DoubanRangeScanState => ({
+  key,
+  streamIndex: 0,
+  streamStart: 0,
+  streamFetched: 0,
+  buffer: [],
+  done: false,
+});
+
+const RANGE_FETCH_PAGE_SIZE = 50;
+const MAX_RANGE_STREAM_PAGES = 50;
+const MAX_RANGE_FETCHES_PER_REQUEST = 4;
+const MAX_RANGE_FETCHES_WITHOUT_RESULTS = 10;
+
+// 按“类型 + 地区 + 年代”快捷条件获取一页豆瓣推荐数据
+export async function fetchDoubanBrowsePage(params: {
+  contentType: DoubanContentType;
+  filters: DoubanQuickFilters;
+  pageStart: number;
+  pageSize: number;
+}): Promise<DoubanBrowsePageResult> {
+  const { contentType, filters, pageStart, pageSize } = params;
+
+  // 电影在“全部/全部/全部”时豆瓣 recommend 空标签只会返回少量数据，
+  // 与 App 端一致回退到“热门电影”列表，保证默认页有完整内容。
+  if (
+    contentType === 'movie' &&
+    isAllFilterValue(filters.type) &&
+    isAllFilterValue(filters.region) &&
+    isAllFilterValue(filters.year)
+  ) {
+    const data = await getDoubanList({
+      tag: '热门',
+      type: 'movie',
+      pageLimit: pageSize,
+      pageStart,
+    });
+    const list = data.list ?? [];
+    return { list, hasMore: list.length > 0 };
+  }
+
+  const base = getDoubanRecommendBase(contentType, filters);
+  const region = normalizeDoubanRegion(filters.region);
+  const isLatest = filters.year === '最新';
+  const year =
+    isAllFilterValue(filters.year) || isLatest || isYearRange(filters.year)
+      ? ''
+      : filters.year;
+
+  const data = await getDoubanRecommends({
+    ...base,
+    region,
+    year,
+    platform: '',
+    sort: isLatest ? 'R' : 'T',
+    pageLimit: pageSize,
+    pageStart,
+  });
+  const list = data.list ?? [];
+  return { list, hasMore: list.length > 0 };
+}
+
+// 自定义年代区间需要扫描多个年代标签，再按年份精确过滤
+export async function fetchDoubanRangePage(params: {
+  contentType: DoubanContentType;
+  filters: DoubanQuickFilters;
+  limit: number;
+  cursor: DoubanRangeScanState;
+}): Promise<DoubanBrowsePageResult> {
+  const { contentType, filters, limit, cursor } = params;
+  const config = YEAR_RANGE_CONFIG[filters.year];
+  if (!config) {
+    throw new Error('无效的年代区间');
+  }
+
+  const base = getDoubanRecommendBase(contentType, filters);
+  const region = normalizeDoubanRegion(filters.region);
+  const items: DoubanItem[] = [];
+  let fetchedThisRequest = 0;
+
+  const moveToNextStream = () => {
+    cursor.streamIndex += 1;
+    cursor.streamStart = 0;
+    cursor.streamFetched = 0;
+    if (cursor.streamIndex >= config.tags.length) {
+      cursor.done = true;
+    }
+  };
+
+  while (items.length < limit && !cursor.done) {
+    while (items.length < limit && cursor.buffer.length > 0) {
+      const item = cursor.buffer.shift();
+      if (item) items.push(item);
+    }
+    if (items.length >= limit) break;
+    // 已经有可用结果且本次扫描预算用完时先返回，剩余内容由继续加载获取
+    if (
+      items.length > 0 &&
+      fetchedThisRequest >= MAX_RANGE_FETCHES_PER_REQUEST
+    ) {
+      break;
+    }
+    // 尚未找到结果时也要有兜底上限，避免窄条件或异常响应导致无限扫描
+    if (
+      items.length === 0 &&
+      fetchedThisRequest >= MAX_RANGE_FETCHES_WITHOUT_RESULTS
+    ) {
+      break;
+    }
+
+    const streamTag = config.tags[cursor.streamIndex];
+    if (!streamTag || cursor.streamFetched >= MAX_RANGE_STREAM_PAGES) {
+      moveToNextStream();
+      continue;
+    }
+
+    const data = await getDoubanRecommends({
+      ...base,
+      region,
+      year: streamTag,
+      platform: '',
+      sort: 'T',
+      pageLimit: RANGE_FETCH_PAGE_SIZE,
+      pageStart: cursor.streamStart,
+    });
+    if (!data || !Array.isArray(data.list)) {
+      throw new Error('INVALID_RESPONSE');
+    }
+    fetchedThisRequest += 1;
+    cursor.streamFetched += 1;
+
+    if (data.list.length === 0) {
+      moveToNextStream();
+      continue;
+    }
+
+    cursor.streamStart += data.list.length;
+    for (const item of data.list) {
+      const year = parseDoubanYear(item.year);
+      if (year !== null && year >= config.min && year <= config.max) {
+        cursor.buffer.push(item);
+      }
+    }
+
+    while (items.length < limit && cursor.buffer.length > 0) {
+      const item = cursor.buffer.shift();
+      if (item) items.push(item);
+    }
+  }
+
+  const hasMore = !(cursor.done && cursor.buffer.length === 0);
+  return { list: items, hasMore };
 }
